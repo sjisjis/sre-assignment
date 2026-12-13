@@ -1,0 +1,10 @@
+services:
+  http:
+    image: python:3.15-alpine
+    working_dir: /www
+    command: ["python", "-B", "/app/server.py"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./server.py:/app/server.py:ro
+      - ./public:/www:ro

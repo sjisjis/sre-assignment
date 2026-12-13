@@ -1,0 +1,113 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis1
+spec:
+  type: ClusterIP
+  selector:
+    app: redis1
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis2
+spec:
+  type: ClusterIP
+  selector:
+    app: redis2
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis1
+  template:
+    metadata:
+      labels:
+        app: redis1
+    spec:
+      containers:
+        - name: redis
+          image: docker.io/library/redis:8.12-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: [redis-cli, ping]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis2
+  template:
+    metadata:
+      labels:
+        app: redis2
+    spec:
+      containers:
+        - name: redis
+          image: docker.io/library/redis:8.12-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: [redis-cli, ping]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+spec:
+  type: ClusterIP
+  selector:
+    app: nginx-redis-lb
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx-redis-lb
+  template:
+    metadata:
+      labels:
+        app: nginx-redis-lb
+    spec:
+      containers:
+        - name: nginx
+          image: docker.io/library/nginx:1.30-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            tcpSocket:
+              port: 6379
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: nginx-redis-config
