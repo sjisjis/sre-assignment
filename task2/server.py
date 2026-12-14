@@ -1,4 +1,7 @@
+import signal
 import socket
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote
@@ -6,6 +9,10 @@ from urllib.parse import unquote
 ROOT = Path.cwd().resolve()
 HOST, PORT = "0.0.0.0", 8080
 MAX_HEADER = 8192
+MAX_WORKERS = 8
+HEADER_DEADLINE = 5
+IO_TIMEOUT = 5
+CHUNK = 65536
 TEXT = "text/plain; charset=utf-8"
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -16,11 +23,11 @@ CONTENT_TYPES = {
 }
 
 
-def respond(conn, status, body, content_type=TEXT, extra=(), request_line="-"):
+def write_response(conn, status, content_length, body, content_type=TEXT, extra=(), request_line="-"):
     headers = [
         f"HTTP/1.1 {status}",
         f"Content-Type: {content_type}",
-        f"Content-Length: {len(body)}",
+        f"Content-Length: {content_length}",
         "Connection: close",
         *extra,
     ]
@@ -29,22 +36,62 @@ def respond(conn, status, body, content_type=TEXT, extra=(), request_line="-"):
     print("\r\n".join(headers), flush=True)
     print("---", flush=True)
     conn.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
-    conn.sendall(body)
+    if isinstance(body, (bytes, bytearray)):
+        conn.sendall(body)
+        return
+    remaining = content_length
+    while remaining > 0:
+        chunk = body.read(min(CHUNK, remaining))
+        if not chunk:
+            break
+        conn.sendall(chunk)
+        remaining -= len(chunk)
+
+
+def respond(conn, status, body, content_type=TEXT, extra=(), request_line="-"):
+    write_response(conn, status, len(body), body, content_type, extra, request_line)
+
+
+def send_file(conn, path, content_type, request_line):
+    try:
+        file = path.open("rb")
+    except OSError:
+        respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
+        return
+    with file:
+        file.seek(0, 2)
+        size = file.tell()
+        file.seek(0)
+        write_response(conn, "200 OK", size, file, content_type, request_line=request_line)
+
+
+def read_request(conn):
+    # recv ごとのタイムアウトではなく、ヘッダー読み始めからの総期限。
+    deadline = time.monotonic() + HEADER_DEADLINE
+    request = bytearray()
+    while b"\r\n\r\n" not in request:
+        if len(request) >= MAX_HEADER:
+            conn.settimeout(IO_TIMEOUT)
+            respond(conn, "431 Request Header Fields Too Large", b"Headers too large")
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        conn.settimeout(remaining)
+        chunk = conn.recv(min(4096, MAX_HEADER - len(request)))
+        if not chunk:
+            return None
+        request.extend(chunk)
+    conn.settimeout(IO_TIMEOUT)
+    return request
 
 
 def handle(conn):
     with conn:
-        conn.settimeout(5)
         try:
-            request = bytearray()
-            while b"\r\n\r\n" not in request:
-                chunk = conn.recv(min(4096, MAX_HEADER - len(request)))
-                if not chunk:
-                    return
-                request.extend(chunk)
-                if len(request) == MAX_HEADER and b"\r\n\r\n" not in request:
-                    respond(conn, "431 Request Header Fields Too Large", b"Headers too large")
-                    return
+            request = read_request(conn)
+            if request is None:
+                return
 
             request_line = "-"
             try:
@@ -81,28 +128,76 @@ def handle(conn):
                 if not file.is_relative_to(ROOT) or not file.is_file():
                     respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
                     return
-                body = file.read_bytes()
             except (OSError, RuntimeError):
                 respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
                 return
             suffix = Path(relative_path).suffix.lower()
             content_type = CONTENT_TYPES.get(suffix, "application/octet-stream")
-            respond(conn, "200 OK", body, content_type, request_line=request_line)
+            send_file(conn, file, content_type, request_line)
         except OSError:
             # タイムアウトやクライアント切断。別の接続の受付は継続する。
             return
 
 
+def reject_busy(conn):
+    try:
+        conn.settimeout(IO_TIMEOUT)
+        respond(
+            conn,
+            "503 Service Unavailable",
+            b"Service Unavailable",
+            extra=("Retry-After: 1",),
+        )
+    except OSError:
+        pass
+    finally:
+        conn.close()
+
+
+def run_connection(conn, slots):
+    try:
+        handle(conn)
+    finally:
+        slots.release()
+
+
 def main():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    stop = threading.Event()
+    slots = threading.Semaphore(MAX_WORKERS)
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
         server.bind((HOST, PORT))
         server.listen(64)
         print(f"Serving {ROOT} on {HOST}:{PORT}", flush=True)
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            while True:
-                conn, _ = server.accept()
-                pool.submit(handle, conn)
+
+        def stop_accepting(signum, frame):
+            # listen を閉じると accept が戻る。処理中の接続はプールの終了待ちで完了させる。
+            if stop.is_set():
+                return
+            stop.set()
+            print("Shutting down", flush=True)
+            server.close()
+
+        signal.signal(signal.SIGTERM, stop_accepting)
+        signal.signal(signal.SIGINT, stop_accepting)
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    break
+                if not slots.acquire(blocking=False):
+                    reject_busy(conn)
+                    continue
+                try:
+                    pool.submit(run_connection, conn, slots)
+                except RuntimeError:
+                    slots.release()
+                    conn.close()
+    finally:
+        server.close()
 
 
 if __name__ == "__main__":
