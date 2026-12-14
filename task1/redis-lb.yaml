@@ -1,4 +1,9 @@
 apiVersion: v1
+kind: Namespace
+metadata:
+  name: redis-lb-demo
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: redis1
@@ -44,6 +49,23 @@ spec:
           readinessProbe:
             exec:
               command: [redis-cli, ping]
+          livenessProbe:
+            tcpSocket:
+              port: 6379
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              # 起動時に専用ユーザーへ切り替えるために必要な分だけ残す。
+              add: [CHOWN, SETGID, SETUID]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -67,6 +89,23 @@ spec:
           readinessProbe:
             exec:
               command: [redis-cli, ping]
+          livenessProbe:
+            tcpSocket:
+              port: 6379
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              # 起動時に専用ユーザーへ切り替えるために必要な分だけ残す。
+              add: [CHOWN, SETGID, SETUID]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
@@ -98,10 +137,32 @@ spec:
         - name: nginx
           image: docker.io/library/nginx:1.30-alpine
           ports:
-            - containerPort: 6379
+            - name: redis
+              containerPort: 6379
+            - name: health
+              containerPort: 8081
+          # プローブは専用ポートへ向ける。6379へ向けるとRedisへの接続が1本作られ、
+          # 振り分けの順番を消費するうえ、Redis起動前は上流の失敗として記録される。
           readinessProbe:
             tcpSocket:
-              port: 6379
+              port: health
+          livenessProbe:
+            tcpSocket:
+              port: health
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              # 起動時に専用ユーザーへ切り替えるために必要な分だけ残す。
+              add: [CHOWN, SETGID, SETUID]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
           volumeMounts:
             - name: config
               mountPath: /etc/nginx/nginx.conf

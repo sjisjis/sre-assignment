@@ -5,6 +5,8 @@
 
 各課題の実行確認手順は、それぞれのREADMEに記載しています。
 
+同じ確認は、GitHub Actions（[`.github/workflows/verify.yml`](.github/workflows/verify.yml)）でもpull requestと `main` へのpushのたびに実行します。課題1はkind上で8:2の振り分けと片方停止時の動作を、課題2はComposeで起動して各レスポンスを確認します。
+
 ## 前提環境の準備（macOS）
 
 macOSで、課題1はkind上のKubernetesクラスター、課題2はDocker Composeで実行する想定です。コンテナイメージを取得するため、インターネット接続も必要です。

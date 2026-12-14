@@ -8,3 +8,21 @@ services:
     volumes:
       - ./server.py:/app/server.py:ro
       - ./public:/www:ro
+    # 配信専用なので、非root・読み取り専用・権限なしで動かす。
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as r; assert r.urlopen('http://127.0.0.1:8080/ping', timeout=2).read() == b'pong'"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+      start_interval: 1s

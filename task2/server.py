@@ -10,6 +10,7 @@ ROOT = Path.cwd().resolve()
 HOST, PORT = "0.0.0.0", 8080
 MAX_HEADER = 8192
 MAX_WORKERS = 8
+MAX_QUEUE = 32
 HEADER_DEADLINE = 5
 IO_TIMEOUT = 5
 CHUNK = 65536
@@ -32,9 +33,8 @@ def write_response(conn, status, content_length, body, content_type=TEXT, extra=
         *extra,
     ]
     # 課題確認用: リクエスト行と返したヘッダーを docker compose logs で見えるようにする。
-    print(f">>> {request_line}", flush=True)
-    print("\r\n".join(headers), flush=True)
-    print("---", flush=True)
+    # 並行リクエストで行が混ざらないよう、1回の出力にまとめる。
+    print("\n".join([f">>> {request_line}", *headers, "---"]), flush=True)
     conn.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
     if isinstance(body, (bytes, bytearray)):
         conn.sendall(body)
@@ -86,7 +86,7 @@ def read_request(conn):
     return request
 
 
-def handle(conn):
+def handle(conn, client):
     with conn:
         try:
             request = read_request(conn)
@@ -134,8 +134,9 @@ def handle(conn):
             suffix = Path(relative_path).suffix.lower()
             content_type = CONTENT_TYPES.get(suffix, "application/octet-stream")
             send_file(conn, file, content_type, request_line)
-        except OSError:
-            # タイムアウトやクライアント切断。別の接続の受付は継続する。
+        except OSError as error:
+            # タイムアウトやクライアント切断。記録だけ残し、別の接続の受付は継続する。
+            print(f"!!! {client} {type(error).__name__}: {error}", flush=True)
             return
 
 
@@ -154,16 +155,17 @@ def reject_busy(conn):
         conn.close()
 
 
-def run_connection(conn, slots):
+def run_connection(conn, client, slots):
     try:
-        handle(conn)
+        handle(conn, client)
     finally:
         slots.release()
 
 
 def main():
     stop = threading.Event()
-    slots = threading.Semaphore(MAX_WORKERS)
+    # 処理中と順番待ちの合計。ワーカーに空きがなくても、待ち行列が埋まるまでは断らない。
+    slots = threading.Semaphore(MAX_WORKERS + MAX_QUEUE)
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -182,20 +184,24 @@ def main():
         signal.signal(signal.SIGTERM, stop_accepting)
         signal.signal(signal.SIGINT, stop_accepting)
 
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+        try:
             while not stop.is_set():
                 try:
-                    conn, _ = server.accept()
+                    conn, address = server.accept()
                 except OSError:
                     break
                 if not slots.acquire(blocking=False):
                     reject_busy(conn)
                     continue
                 try:
-                    pool.submit(run_connection, conn, slots)
+                    pool.submit(run_connection, conn, address[0], slots)
                 except RuntimeError:
                     slots.release()
                     conn.close()
+        finally:
+            # 処理中の応答は待つ。順番待ちの接続は処理せず、プロセス終了時に閉じる。
+            pool.shutdown(wait=True, cancel_futures=True)
     finally:
         server.close()
 
