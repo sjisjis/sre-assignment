@@ -25,7 +25,7 @@ jobs:
       run:
         working-directory: task1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Create kind cluster
         run: kind create cluster --name redis-lb --wait 120s
@@ -71,7 +71,7 @@ jobs:
       run:
         working-directory: task2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Start
         run: docker compose up -d --wait
