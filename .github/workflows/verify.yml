@@ -1,0 +1,86 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NS: redis-lb-demo
+  REDIS_IMAGE: docker.io/library/redis:8.12-alpine
+
+jobs:
+  task1:
+    name: task1 (kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: task1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create kind cluster
+        run: kind create cluster --name redis-lb --wait 120s
+
+      - name: Deploy
+        run: |
+          kubectl apply -k .
+          for name in redis1 redis2 nginx; do
+            kubectl -n "$NS" rollout status "deployment/$name" --timeout=180s
+          done
+          kubectl -n "$NS" exec deployment/nginx -- nginx -t
+
+      # 出力は kubectl logs から取る。--rm -i の標準出力は末尾が欠けることがあるため。
+      - name: Verify 8:2 distribution
+        run: |
+          kubectl -n "$NS" run check --restart=Never -i --quiet --image="$REDIS_IMAGE" -- sh < verify.sh || true
+          kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Succeeded pod/check --timeout=60s
+          kubectl -n "$NS" logs check | tee /tmp/check.log
+          grep -qx 'redis1=16 redis2=4 other=0' /tmp/check.log
+
+      - name: Verify failover when redis2 is down
+        run: |
+          kubectl -n "$NS" scale deployment redis2 --replicas=0
+          kubectl -n "$NS" wait --for=delete pod -l app=redis2 --timeout=60s
+          kubectl -n "$NS" run failover --restart=Never --image="$REDIS_IMAGE" -- \
+            sh -c 'for i in $(seq 1 10); do redis-cli -h nginx -p 6379 PING; done'
+          kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Succeeded pod/failover --timeout=60s
+          kubectl -n "$NS" logs failover | tee /tmp/failover.log
+          test "$(grep -cx PONG /tmp/failover.log)" -eq 10
+
+      - name: Dump state on failure
+        if: failure()
+        run: |
+          kubectl -n "$NS" get pods,svc,endpointslices -o wide || true
+          kubectl -n "$NS" describe pods || true
+          kubectl -n "$NS" logs deployment/nginx --tail=100 || true
+
+  task2:
+    name: task2 (compose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: task2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start
+        run: docker compose up -d --wait
+
+      - name: Verify responses
+        run: ./verify.sh
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          docker compose ps || true
+          docker compose logs || true
