@@ -16,7 +16,7 @@ CONTENT_TYPES = {
 }
 
 
-def respond(conn, status, body, content_type=TEXT, extra=()):
+def respond(conn, status, body, content_type=TEXT, extra=(), request_line="-"):
     headers = [
         f"HTTP/1.1 {status}",
         f"Content-Type: {content_type}",
@@ -24,6 +24,10 @@ def respond(conn, status, body, content_type=TEXT, extra=()):
         "Connection: close",
         *extra,
     ]
+    # 課題確認用: リクエスト行と返したヘッダーを docker compose logs で見えるようにする。
+    print(f">>> {request_line}", flush=True)
+    print("\r\n".join(headers), flush=True)
+    print("---", flush=True)
     conn.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
     conn.sendall(body)
 
@@ -42,9 +46,10 @@ def handle(conn):
                     respond(conn, "431 Request Header Fields Too Large", b"Headers too large")
                     return
 
+            request_line = "-"
             try:
-                line = request.split(b"\r\n", 1)[0].decode("ascii")
-                method, target, version = line.split(" ")
+                request_line = request.split(b"\r\n", 1)[0].decode("ascii")
+                method, target, version = request_line.split(" ")
                 if version not in ("HTTP/1.0", "HTTP/1.1"):
                     raise ValueError
                 if not target.startswith("/") or target.startswith("//"):
@@ -52,15 +57,21 @@ def handle(conn):
                 path = unquote(target.split("?", 1)[0], errors="strict")
                 if "\x00" in path:
                     raise ValueError
-            except ValueError:
-                respond(conn, "400 Bad Request", b"Bad Request")
+            except (ValueError, UnicodeDecodeError):
+                respond(conn, "400 Bad Request", b"Bad Request", request_line=request_line)
                 return
 
             if method != "GET":
-                respond(conn, "405 Method Not Allowed", b"Method Not Allowed", extra=("Allow: GET",))
+                respond(
+                    conn,
+                    "405 Method Not Allowed",
+                    b"Method Not Allowed",
+                    extra=("Allow: GET",),
+                    request_line=request_line,
+                )
                 return
             if path == "/ping":
-                respond(conn, "200 OK", b"pong")
+                respond(conn, "200 OK", b"pong", request_line=request_line)
                 return
 
             # URLデコード・パス解決の後に、配信範囲の内側か確認する。
@@ -68,15 +79,15 @@ def handle(conn):
             try:
                 file = (ROOT / relative_path).resolve()
                 if not file.is_relative_to(ROOT) or not file.is_file():
-                    respond(conn, "404 Not Found", b"Not Found")
+                    respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
                     return
                 body = file.read_bytes()
             except (OSError, RuntimeError):
-                respond(conn, "404 Not Found", b"Not Found")
+                respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
                 return
             suffix = Path(relative_path).suffix.lower()
             content_type = CONTENT_TYPES.get(suffix, "application/octet-stream")
-            respond(conn, "200 OK", body, content_type)
+            respond(conn, "200 OK", body, content_type, request_line=request_line)
         except OSError:
             # タイムアウトやクライアント切断。別の接続の受付は継続する。
             return
