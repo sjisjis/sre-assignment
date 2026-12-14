@@ -13,18 +13,23 @@ Nginxの `stream` でRedisのTCP接続を転送します。振り分けの単位
 ```nginx
 stream {
     upstream redis_backend {
-        server redis1:6379 weight=8;
-        server redis2:6379 weight=2;
+        server redis1:6379 weight=8 max_fails=1 fail_timeout=10s;
+        server redis2:6379 weight=2 max_fails=1 fail_timeout=10s;
     }
 
     server {
         listen 6379;
         proxy_pass redis_backend;
+        proxy_connect_timeout 1s;
+        proxy_next_upstream on;
+        proxy_next_upstream_tries 2;
     }
 }
 ```
 
 `weight` で重み付きラウンドロビンの比率を指定します。検証時に振り分け状態が複数ワーカーに分かれないよう、ワーカー数は1に固定しています。`redis1` と `redis2` は同じNamespace内のService名です。
+
+両方のRedisが応答しているときの比率は変わりません。変わるのは、片方に接続できないときです。PodがReadyでなくなるとServiceのエンドポイントが空き、そのClusterIP宛てのパケットは捨てられます。接続の確立は `proxy_connect_timeout 1s` で打ち切り、`proxy_next_upstream` でもう一方へ回します。試行は最初の1回を含めて2回までです。接続に失敗したサーバーは `max_fails=1` と `fail_timeout=10s` により、10秒間は振り分け先から外れます。TCP接続が確立したあとの通信は、別のRedisへ送り直しません。コマンドが二重に実行されうるためです。無通信の接続を切る `proxy_timeout` は既定の10分のままです。
 
 ## Kubernetesマニフェスト：[`redis-lb.yaml`](redis-lb.yaml) / [`kustomization.yaml`](kustomization.yaml)
 
