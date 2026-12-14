@@ -50,14 +50,16 @@ Composeは `public/` をコンテナのカレントディレクトリに設定�
 ```bash
 docker compose up -d
 docker compose ps
-docker compose logs http
+docker compose logs -f http
 ```
 
 ログに `Serving /www on 0.0.0.0:8080` が表示されれば起動しています。ホスト側で8080番が使用済みなら、Composeのポート指定を `127.0.0.1:18080:8080` に変え、以降のURLも18080番に読み替えます。
 
+別ターミナルで `docker compose logs -f http` を開いたまま次の確認をすると、リクエスト行と返したレスポンスヘッダー（`Content-Type` / `Content-Length` など）がそのまま出ます。
+
 ### 2. Chromeで確認する
 
-Chromeの開発者ツールで **Network** タブを開き、以下のURLにアクセスします。ステータスは一覧の **Status**、`Content-Type` は対象リクエストを開いた **Headers → Response Headers** で確認します。
+Chromeの開発者ツールで **Network** タブを開き、以下のURLにアクセスします。ステータスは一覧の **Status**、`Content-Type` は対象リクエストを開いた **Headers → Response Headers**、または `docker compose logs -f http` の出力で確認します。
 
 | URL | 期待する結果 | Content-Type |
 | --- | --- | --- |
@@ -66,6 +68,17 @@ Chromeの開発者ツールで **Network** タブを開き、以下のURLにア�
 | `http://127.0.0.1:8080/sample.jpg` | `200`。JPEG画像が表示される | `image/jpeg` |
 | `http://127.0.0.1:8080/sample.png` | `200`。PNG画像が表示される | `image/png` |
 | `http://127.0.0.1:8080/missing.html` | `404`。`Not Found` が表示される | `text/plain; charset=utf-8` |
+
+ログ例（`/ping`）:
+
+```txt
+>>> GET /ping HTTP/1.1
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 4
+Connection: close
+---
+```
 
 ### 3. 停止する
 
