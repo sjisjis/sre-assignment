@@ -6,14 +6,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote
 
+# 配信範囲は起動時のカレントディレクトリ。シンボリックリンクを解決した実体のパスで持つ。
 ROOT = Path.cwd().resolve()
 HOST, PORT = "0.0.0.0", 8080
-MAX_HEADER = 8192
-MAX_WORKERS = 8
-MAX_QUEUE = 32
-HEADER_DEADLINE = 5
-IO_TIMEOUT = 5
-CHUNK = 65536
+MAX_HEADER = 8192  # リクエストヘッダーの上限（バイト）。超えたら431。
+MAX_WORKERS = 8  # 同時に処理する接続数。
+MAX_QUEUE = 32  # ワーカーの空きを待たせる接続数。超えたら503。
+HEADER_DEADLINE = 5  # ヘッダーを受け取りきるまでの総期限（秒）。
+IO_TIMEOUT = 5  # 応答の送信1回あたりの期限（秒）。受け取らないクライアントで止まらないようにする。
+CHUNK = 65536  # ファイルを読んで送る単位（バイト）。全体をメモリに載せない。
 TEXT = "text/plain; charset=utf-8"
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -36,6 +37,7 @@ def write_response(conn, status, content_length, body, content_type=TEXT, extra=
     # 並行リクエストで行が混ざらないよう、1回の出力にまとめる。
     print("\n".join([f">>> {request_line}", *headers, "---"]), flush=True)
     conn.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+    # body はバイト列か、開いたファイル。ファイルは CHUNK ずつ読んで送る。
     if isinstance(body, (bytes, bytearray)):
         conn.sendall(body)
         return
@@ -43,6 +45,7 @@ def write_response(conn, status, content_length, body, content_type=TEXT, extra=
     while remaining > 0:
         chunk = body.read(min(CHUNK, remaining))
         if not chunk:
+            # 送信中にファイルが短くなった。Content-Length に足りないまま切断する。
             break
         conn.sendall(chunk)
         remaining -= len(chunk)
@@ -59,6 +62,8 @@ def send_file(conn, path, content_type, request_line):
         respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
         return
     with file:
+        # サイズは、これから読むのと同じファイルハンドルで測る。
+        # パスで調べ直すと、その間にファイルが差し替わった場合に本文と食い違う。
         file.seek(0, 2)
         size = file.tell()
         file.seek(0)
@@ -80,6 +85,7 @@ def read_request(conn):
         conn.settimeout(remaining)
         chunk = conn.recv(min(4096, MAX_HEADER - len(request)))
         if not chunk:
+            # クライアントが何も送らずに閉じた。応答する相手がいないので黙って終える。
             return None
         request.extend(chunk)
     conn.settimeout(IO_TIMEOUT)
@@ -96,11 +102,14 @@ def handle(conn, client):
             request_line = "-"
             try:
                 request_line = request.split(b"\r\n", 1)[0].decode("ascii")
+                # 空白1つ区切りでちょうど3要素。数が合わなければ ValueError で400になる。
                 method, target, version = request_line.split(" ")
                 if version not in ("HTTP/1.0", "HTTP/1.1"):
                     raise ValueError
+                # `//` で始まるパスは、URLとしてはホスト指定と解釈されうるので受け付けない。
                 if not target.startswith("/") or target.startswith("//"):
                     raise ValueError
+                # クエリ文字列は使わないので捨てる。
                 path = unquote(target.split("?", 1)[0], errors="strict")
                 if "\x00" in path:
                     raise ValueError
@@ -117,6 +126,7 @@ def handle(conn, client):
                     request_line=request_line,
                 )
                 return
+            # 同名のファイルがあっても /ping は固定の応答を優先する。
             if path == "/ping":
                 respond(conn, "200 OK", b"pong", request_line=request_line)
                 return
@@ -131,6 +141,7 @@ def handle(conn, client):
             except (OSError, RuntimeError):
                 respond(conn, "404 Not Found", b"Not Found", request_line=request_line)
                 return
+            # Content-Type は要求されたパスの拡張子で決める。
             suffix = Path(relative_path).suffix.lower()
             content_type = CONTENT_TYPES.get(suffix, "application/octet-stream")
             send_file(conn, file, content_type, request_line)
@@ -141,6 +152,7 @@ def handle(conn, client):
 
 
 def reject_busy(conn):
+    # 受付スレッド上で実行する。リクエストは読まず、短い応答を1回送るだけなので受付は止まらない。
     try:
         conn.settimeout(IO_TIMEOUT)
         respond(
@@ -167,6 +179,7 @@ def main():
     # 処理中と順番待ちの合計。ワーカーに空きがなくても、待ち行列が埋まるまでは断らない。
     slots = threading.Semaphore(MAX_WORKERS + MAX_QUEUE)
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # 再起動直後でも同じポートをすぐ bind できるようにする。
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         server.bind((HOST, PORT))

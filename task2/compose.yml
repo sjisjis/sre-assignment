@@ -2,9 +2,12 @@ services:
   http:
     image: python:3.15-alpine
     working_dir: /www
+    # -B: 読み取り専用で動かすため、.pyc を書き出さない。
     command: ["python", "-B", "/app/server.py"]
+    # ホストのループバックにだけ公開し、ほかの端末からは接続させない。
     ports:
       - "127.0.0.1:8080:8080"
+    # 配信対象の public/ をカレントディレクトリにし、ソースコードは別の場所に置く。
     volumes:
       - ./server.py:/app/server.py:ro
       - ./public:/www:ro
@@ -15,6 +18,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # 起動直後は1秒ごとに確認して早く healthy にし、その後は30秒ごとに確認する。
     healthcheck:
       test:
         - CMD

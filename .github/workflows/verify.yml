@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
 
+# 同じブランチで新しい実行が始まったら、古い実行は止める。
 concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: true
@@ -27,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # kind と kubectl はランナーに入っているものを使う。
       - name: Create kind cluster
         run: kind create cluster --name redis-lb --wait 120s
 
@@ -46,6 +48,7 @@ jobs:
           kubectl -n "$NS" logs check | tee /tmp/check.log
           grep -qx 'redis1=16 redis2=4 other=0' /tmp/check.log
 
+      # redis2 を止めても、Nginx経由の接続がすべて成功することを確認する。
       - name: Verify failover when redis2 is down
         run: |
           kubectl -n "$NS" scale deployment redis2 --replicas=0
@@ -73,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # --wait はヘルスチェックが通るまで待つ。
       - name: Start
         run: docker compose up -d --wait
 

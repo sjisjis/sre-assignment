@@ -1,11 +1,14 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+# すべてのリソースをこのNamespaceに入れる。Namespace自体は redis-lb.yaml で作成する。
 namespace: redis-lb-demo
 
 resources:
   - redis-lb.yaml
 
+# nginx.conf からConfigMapを生成する。名前に内容のハッシュが付くため、
+# 設定を変えて apply するとNginxのPodも作り直される。
 configMapGenerator:
   - name: nginx-redis-config
     files:
