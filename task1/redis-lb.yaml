@@ -3,6 +3,7 @@ kind: Namespace
 metadata:
   name: redis-lb-demo
 ---
+# redis1 と redis2 は別々のServiceとDeployment。Nginxはこの2つのService名へ振り分ける。
 apiVersion: v1
 kind: Service
 metadata:
@@ -46,9 +47,11 @@ spec:
           image: docker.io/library/redis:8.12-alpine
           ports:
             - containerPort: 6379
+          # readiness: コマンドに応答できるまでServiceの宛先に入れない。
           readinessProbe:
             exec:
               command: [redis-cli, ping]
+          # liveness: ポートが開いているかだけを見る。負荷で応答が遅いだけのときに再起動させない。
           livenessProbe:
             tcpSocket:
               port: 6379
@@ -64,6 +67,7 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
+            # CPUは上限を付けない。上限による待ち時間（スロットリング）を避けるため。
             limits:
               memory: 128Mi
 ---
@@ -86,9 +90,11 @@ spec:
           image: docker.io/library/redis:8.12-alpine
           ports:
             - containerPort: 6379
+          # readiness: コマンドに応答できるまでServiceの宛先に入れない。
           readinessProbe:
             exec:
               command: [redis-cli, ping]
+          # liveness: ポートが開いているかだけを見る。負荷で応答が遅いだけのときに再起動させない。
           livenessProbe:
             tcpSocket:
               port: 6379
@@ -104,9 +110,11 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
+            # CPUは上限を付けない。上限による待ち時間（スロットリング）を避けるため。
             limits:
               memory: 128Mi
 ---
+# クライアントの接続先。6379番だけを公開し、プローブ用の8081番はService経由では見せない。
 apiVersion: v1
 kind: Service
 metadata:
@@ -163,6 +171,7 @@ spec:
               memory: 32Mi
             limits:
               memory: 64Mi
+          # subPath でファイル1つだけを差し替え、イメージ内のほかの設定ファイルは残す。
           volumeMounts:
             - name: config
               mountPath: /etc/nginx/nginx.conf
@@ -171,4 +180,5 @@ spec:
       volumes:
         - name: config
           configMap:
+            # kustomize が、内容のハッシュを付けた実際の名前に置き換える。
             name: nginx-redis-config
